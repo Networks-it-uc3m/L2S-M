@@ -7,3 +7,12 @@ metadata:
   name: ccipsinteroverlay-sample
 spec:
   # TODO(user): Add fields here
+  # Optional settings; omitted or blank algorithm lists are sent as [].
+  # encAlg: ["aes-cbc"]
+  # intAlg: ["sha2-256"]
+  # Empty alternatives: encAlg: [] or encAlg: (YAML null).
+  # Omitted lifetimes default to nTime 1500 (soft) and 3000 (hard).
+  # softLifetime:
+  #   nTime: 1500
+  # hardLifetime:
+  #   nTime: 3000

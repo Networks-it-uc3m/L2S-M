@@ -58,6 +58,46 @@ spec:
                 description: foo is an example field of CcipsInterOverlay. Edit ccipsinteroverlay_types.go
                   to remove/update
                 type: string
+              encAlg:
+                default: []
+                description: EncAlg lists encryption algorithms. Omitted, null or
+                  empty lists select none.
+                items:
+                  type: string
+                nullable: true
+                type: array
+              hardLifetime:
+                default:
+                  nTime: 3000
+                description: HardLifetime defaults to nTime 3000 when omitted.
+                properties:
+                  nTime:
+                    description: NTime is the time value accepted by the CCIPS controller.
+                    minimum: 0
+                    type: integer
+                required:
+                - nTime
+                type: object
+              intAlg:
+                default: []
+                description: IntAlg lists integrity algorithms. Omitted, null or empty
+                  lists select none.
+                items:
+                  type: string
+                nullable: true
+                type: array
+              softLifetime:
+                default:
+                  nTime: 1500
+                description: SoftLifetime defaults to nTime 1500 when omitted.
+                properties:
+                  nTime:
+                    description: NTime is the time value accepted by the CCIPS controller.
+                    minimum: 0
+                    type: integer
+                required:
+                - nTime
+                type: object
               tunnels:
                 description: Links is a list of connections between the defined nodes.
                 items:

@@ -49,8 +49,10 @@ func TestCcipsInterOverlayLifecycle(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "remote", Namespace: "default"},
 		Spec: l2smv1.CcipsInterOverlaySpec{
 			ControllerIP: "192.0.2.10",
-			Clusters:     []l2smv1.Cluster{{Name: "east", Address: "192.0.2.1"}, {Name: "west", Address: "192.0.2.2"}},
-			Tunnels:      []l2smv1.Tunnel{{EndpointA: "east", EndpointB: "west"}},
+			EncAlg:       []string{"aes-cbc"}, IntAlg: []string{"sha2-256"},
+			SoftLifetime: &l2smv1.CcipsLifetime{NTime: 15}, HardLifetime: &l2smv1.CcipsLifetime{NTime: 30},
+			Clusters: []l2smv1.Cluster{{Name: "east", Address: "192.0.2.1"}, {Name: "west", Address: "192.0.2.2"}},
+			Tunnels:  []l2smv1.Tunnel{{EndpointA: "east", EndpointB: "west"}},
 		},
 	}
 	// No Kubernetes Nodes exist: endpoints must come from the cluster entries.

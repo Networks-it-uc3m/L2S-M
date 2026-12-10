@@ -39,6 +39,25 @@ type CcipsInterOverlaySpec struct {
 	// +optional
 	ControllerIP string `json:"controllerIp"`
 
+	// EncAlg lists encryption algorithms. Omitted, null or empty lists select none.
+	// +optional
+	// +nullable
+	// +kubebuilder:default={}
+	EncAlg []string `json:"encAlg,omitempty"`
+	// IntAlg lists integrity algorithms. Omitted, null or empty lists select none.
+	// +optional
+	// +nullable
+	// +kubebuilder:default={}
+	IntAlg []string `json:"intAlg,omitempty"`
+	// SoftLifetime defaults to nTime 1500 when omitted.
+	// +optional
+	// +kubebuilder:default={"nTime":1500}
+	SoftLifetime *CcipsLifetime `json:"softLifetime,omitempty"`
+	// HardLifetime defaults to nTime 3000 when omitted.
+	// +optional
+	// +kubebuilder:default={"nTime":3000}
+	HardLifetime *CcipsLifetime `json:"hardLifetime,omitempty"`
+
 	Clusters []Cluster `json:"cluster"`
 	// Links is a list of connections between the defined nodes.
 	Tunnels []Tunnel `json:"tunnels"`

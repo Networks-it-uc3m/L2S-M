@@ -1,0 +1,17 @@
+apiVersion: l2sm.l2sm.k8s.local/v1
+kind: CcipsInterOverlay
+metadata:
+  name: ccips-inter-example
+  namespace: default
+spec:
+  controllerIp: 127.0.0.1
+  cluster:
+    - name: UC3M
+      address: 10.4.34.115
+    - name: UPM
+      address: 10.254.4.13
+  tunnels:
+    - endpointA: UC3M
+      endpointB: UPM
+  encAlg: ["aes-cbc"]
+  intAlg: ["sha2-256"]
