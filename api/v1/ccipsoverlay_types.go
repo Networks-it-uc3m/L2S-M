@@ -29,6 +29,13 @@ type Tunnel struct {
 	EndpointB string `json:"endpointB"`
 }
 
+// CcipsLifetime configures a CCIPS tunnel lifetime.
+type CcipsLifetime struct {
+	// NTime is the time value accepted by the CCIPS controller.
+	// +kubebuilder:validation:Minimum=0
+	NTime int `json:"nTime"`
+}
+
 // CcipsOverlaySpec defines the desired state of CcipsOverlay
 type CcipsOverlaySpec struct {
 	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
@@ -43,6 +50,25 @@ type CcipsOverlaySpec struct {
 	// Node2 *string `json:"node2"`
 
 	ControllerIP string `json:"controllerIp"`
+
+	// EncAlg lists encryption algorithms. Omitted, null or empty lists select none.
+	// +optional
+	// +nullable
+	// +kubebuilder:default={}
+	EncAlg []string `json:"encAlg,omitempty"`
+	// IntAlg lists integrity algorithms. Omitted, null or empty lists select none.
+	// +optional
+	// +nullable
+	// +kubebuilder:default={}
+	IntAlg []string `json:"intAlg,omitempty"`
+	// SoftLifetime defaults to nTime 1500 when omitted.
+	// +optional
+	// +kubebuilder:default={"nTime":1500}
+	SoftLifetime *CcipsLifetime `json:"softLifetime,omitempty"`
+	// HardLifetime defaults to nTime 3000 when omitted.
+	// +optional
+	// +kubebuilder:default={"nTime":3000}
+	HardLifetime *CcipsLifetime `json:"hardLifetime,omitempty"`
 
 	Nodes []string `json:"nodes"`
 	// Links is a list of connections between the defined nodes.

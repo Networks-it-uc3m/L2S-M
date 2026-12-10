@@ -15,13 +15,10 @@
 package controller
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"math/rand"
-	"net/http"
+
+	// "math/rand"
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -36,19 +33,18 @@ import (
 	l2smv1 "github.com/Networks-it-uc3m/L2S-M/api/v1"
 
 	"github.com/go-logr/logr"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // CcipsOverlayReconciler reconciles a CcipsOverlay object
 type CcipsOverlayReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme    *runtime.Scheme
+	APIReader client.Reader
+	Now       func() time.Time
 }
 
-type Lifetime struct {
-	NTime int `json:"nTime"`
-}
+type Lifetime = l2smv1.CcipsLifetime
 
 type RequestNode struct {
 	IPData    string `json:"ipData"`
@@ -59,14 +55,22 @@ type TunnelRequest struct {
 	Nodes        []RequestNode `json:"nodes"`
 	EncAlg       []string      `json:"encAlg"`
 	IntAlg       []string      `json:"intAlg"`
-	SoftLifetime Lifetime      `json:"softLifetime"`
-	HardLifetime Lifetime      `json:"hardLifetime"`
+	SoftLifetime *Lifetime     `json:"softLifetime,omitempty"`
+	HardLifetime *Lifetime     `json:"hardLifetime,omitempty"`
 }
 
 type StoredTunnel struct {
-	ID        string `json:"id"`
-	EndpointA string `json:"endpointA"`
-	EndpointB string `json:"endpointB"`
+	ID              string       `json:"id"`
+	EndpointA       string       `json:"endpointA"`
+	EndpointB       string       `json:"endpointB"`
+	State           string       `json:"state"`
+	Attempts        int          `json:"attempts,omitempty"`
+	AttemptID       string       `json:"attemptId,omitempty"`
+	RequestKey      string       `json:"requestKey,omitempty"`
+	LastAttemptAt   *metav1.Time `json:"lastAttemptAt,omitempty"`
+	NextAttemptAt   *metav1.Time `json:"nextAttemptAt,omitempty"`
+	LastError       string       `json:"lastError,omitempty"`
+	CreationOutcome string       `json:"creationOutcome,omitempty"`
 }
 
 type StoredTunnelMap map[string]StoredTunnel
@@ -93,14 +97,14 @@ func tunnelKey(a, b string) string {
 	return a + "__" + b
 }
 
-func randomID(n int) string {
-	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = letters[rand.Intn(len(letters))]
-	}
-	return string(b)
-}
+// func randomID(n int) string {
+// 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+// 	b := make([]byte, n)
+// 	for i := range b {
+// 		b[i] = letters[rand.Intn(len(letters))]
+// 	}
+// 	return string(b)
+// }
 
 func configMapName(ccips *l2smv1.CcipsOverlay) string {
 	return ccips.Name + "-tunnels"
@@ -111,31 +115,7 @@ func (r *CcipsOverlayReconciler) getStoredTunnels(
 	ccips *l2smv1.CcipsOverlay,
 ) (*corev1.ConfigMap, StoredTunnelMap, error) {
 
-	cm := &corev1.ConfigMap{}
-	err := r.Get(ctx, types.NamespacedName{
-		Name:      configMapName(ccips),
-		Namespace: ccips.Namespace,
-	}, cm)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			cm = &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      configMapName(ccips),
-					Namespace: ccips.Namespace,
-				},
-				Data: map[string]string{},
-			}
-			return cm, StoredTunnelMap{}, nil
-		}
-		return nil, nil, err
-	}
-	stored := StoredTunnelMap{}
-	if raw, ok := cm.Data["tunnels.json"]; ok && raw != "" {
-		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
-			return nil, nil, err
-		}
-	}
-	return cm, stored, nil
+	return (ccipsTunnelStore{Client: r.Client, reader: r.APIReader, scheme: r.Scheme, owner: ccips, name: configMapName(ccips)}).load(ctx)
 }
 
 func (r *CcipsOverlayReconciler) saveStoredTunnels(
@@ -145,22 +125,7 @@ func (r *CcipsOverlayReconciler) saveStoredTunnels(
 	stored StoredTunnelMap,
 ) error {
 
-	raw, err := json.MarshalIndent(stored, "", "  ")
-	if err != nil {
-		return err
-	}
-	if cm.Data == nil {
-		cm.Data = map[string]string{}
-	}
-	cm.Data["tunnels.json"] = string(raw)
-	if err := controllerutil.SetControllerReference(ccips, cm, r.Scheme); err != nil {
-		return err
-	}
-	if cm.CreationTimestamp.IsZero() {
-		return r.Create(ctx, cm)
-	}
-	return r.Update(ctx, cm)
-
+	return (ccipsTunnelStore{Client: r.Client, reader: r.APIReader, scheme: r.Scheme, owner: ccips, name: configMapName(ccips)}).save(ctx, cm, stored)
 }
 
 func (r *CcipsOverlayReconciler) deleteOneStoredTunnel(
@@ -168,81 +133,7 @@ func (r *CcipsOverlayReconciler) deleteOneStoredTunnel(
 	ccips *l2smv1.CcipsOverlay,
 	log logr.Logger,
 ) (bool, error) {
-	cm, storedTunnels, err := r.getStoredTunnels(ctx, ccips)
-	if err != nil {
-		return false, err
-	}
-
-	// Nothing left to delete
-	if len(storedTunnels) == 0 {
-		log.Info("no stored tunnels left to delete")
-		return true, nil
-	}
-
-	// Pick one tunnel
-	for key, tunnel := range storedTunnels {
-		if tunnel.ID == "" {
-			log.Info("stored tunnel has empty ID, removing from configmap", "key", key)
-			delete(storedTunnels, key)
-			if err := r.saveStoredTunnels(ctx, ccips, cm, storedTunnels); err != nil {
-				return false, err
-			}
-			return len(storedTunnels) == 0, nil
-		}
-
-		url := fmt.Sprintf("http://%s:5000/ccips/%s", ccips.Spec.ControllerIP, tunnel.ID)
-
-		// log.Info("DEBUG: would send tunnel delete request",
-		// 	"key", key,
-		// 	"endpointA", tunnel.EndpointA,
-		// 	"endpointB", tunnel.EndpointB,
-		// 	"tunnelID", tunnel.ID,
-		// 	"url", url,
-		// )
-
-		// --- REAL HTTP DELETE (disabled for now) ---
-		httpReq, err := http.NewRequestWithContext(ctx, "DELETE", url, nil)
-		if err != nil {
-			return false, err
-		}
-
-		httpReq.Header.Set("Accept", "application/json")
-
-		httpClient := &http.Client{Timeout: 60 * time.Second}
-		resp, err := httpClient.Do(httpReq)
-		if err != nil {
-			return false, err
-		}
-
-		body, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil {
-			return false, readErr
-		}
-
-		log.Info("server delete response",
-			"url", url,
-			"status", resp.StatusCode,
-			"body", string(body),
-		)
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return false, fmt.Errorf("delete failed with status %d: %s", resp.StatusCode, string(body))
-		}
-
-		// Since delete succeeded (or is simulated), remove it from stored state
-		delete(storedTunnels, key)
-
-		if err := r.saveStoredTunnels(ctx, ccips, cm, storedTunnels); err != nil {
-			return false, err
-		}
-
-		// log.Info("deleted one stored tunnel entry", "key", key)
-
-		return len(storedTunnels) == 0, nil
-	}
-
-	return true, nil
+	return (ccipsTunnelStore{Client: r.Client, reader: r.APIReader, scheme: r.Scheme, owner: ccips, name: configMapName(ccips)}).deleteOne(ctx, ccips.Spec.ControllerIP, log)
 }
 
 func (r *CcipsOverlayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -286,7 +177,7 @@ func (r *CcipsOverlayReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, nil
 	}
 
-	cm, storedTunnels, err := r.getStoredTunnels(ctx, ccips)
+	_, storedTunnels, err := r.getStoredTunnels(ctx, ccips)
 
 	if err != nil {
 		return ctrl.Result{}, err
@@ -296,7 +187,7 @@ func (r *CcipsOverlayReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	for _, tunnel := range ccips.Spec.Tunnels {
 		key := tunnelKey(tunnel.EndpointA, tunnel.EndpointB)
-		if _, exists := storedTunnels[key]; !exists {
+		if stored, exists := storedTunnels[key]; !exists || !ccipsCreated(stored) {
 			allStored = false
 			break
 		}
@@ -333,129 +224,55 @@ func (r *CcipsOverlayReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		log.Info("resolved node IP", "node", nodeName, "ip", ipAddr[nodeName])
 	}
 
-	// Build and send one request per tunnel
+	store := ccipsTunnelStore{Client: r.Client, reader: r.APIReader, scheme: r.Scheme, owner: ccips, name: configMapName(ccips)}
+	var nextAttemptAt time.Time
 	for _, tunnel := range ccips.Spec.Tunnels {
-		endpointA := tunnel.EndpointA
-		endpointB := tunnel.EndpointB
-
-		key := tunnelKey(endpointA, endpointB)
-		// Skip if already stored
-		if _, exists := storedTunnels[key]; exists {
-			log.Info("tunnel already stored, skipping", "key", key)
-			continue
-		}
-
+		endpointA, endpointB := tunnel.EndpointA, tunnel.EndpointB
 		ipA, ok := ipAddr[endpointA]
 		if !ok || ipA == "" {
 			return ctrl.Result{}, fmt.Errorf("missing IP for endpointA %s", endpointA)
 		}
-
 		ipB, ok := ipAddr[endpointB]
 		if !ok || ipB == "" {
 			return ctrl.Result{}, fmt.Errorf("missing IP for endpointB %s", endpointB)
 		}
-
 		reqBody := TunnelRequest{
 			Nodes: []RequestNode{
 				{IPData: ipA, IPControl: ipA},
 				{IPData: ipB, IPControl: ipB},
 			},
-			EncAlg:       []string{"aes-cbc"},
-			IntAlg:       []string{"sha2-256"},
-			SoftLifetime: Lifetime{NTime: 15},
-			HardLifetime: Lifetime{NTime: 30},
+			EncAlg:       ccipsAlgorithms(ccips.Spec.EncAlg),
+			IntAlg:       ccipsAlgorithms(ccips.Spec.IntAlg),
+			SoftLifetime: ccipsLifetime(ccips.Spec.SoftLifetime, 1500),
+			HardLifetime: ccipsLifetime(ccips.Spec.HardLifetime, 3000),
 		}
-
-		// jsonBody, err := json.MarshalIndent(reqBody, "", "  ")
-		// if err != nil {
-		// 	return ctrl.Result{}, err
-		// }
-		// // Fake response ID (simulate controller response)
-		// fakeID := randomID(10)
-		// // Log everything
-		// log.Info("DEBUG: would send tunnel request",
-		// 	"endpointA", endpointA,
-		// 	"endpointB", endpointB,
-		// 	"request", string(jsonBody),
-		// 	"fakeID", fakeID,
-		// )
-
-		//UNCOMMENT FROM HERE TO ENABLE HTTP REQUEST SEND
-
-		url := fmt.Sprintf("http://%s:5000/ccips", ccips.Spec.ControllerIP)
-
-		jsonBody, err := json.Marshal(reqBody)
-
+		delay, err := store.createTunnel(ctx, endpointA, endpointB, fmt.Sprintf("http://%s:5000/ccips", ccips.Spec.ControllerIP), reqBody, r.Now, log)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-
-		httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonBody))
-
-		if err != nil {
-			return ctrl.Result{}, err
+		if delay > 0 {
+			due := ccipsNow(r.Now).Add(delay)
+			if nextAttemptAt.IsZero() || due.Before(nextAttemptAt) {
+				nextAttemptAt = due
+			}
 		}
-
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Accept", "application/json")
-
-		httpClient := &http.Client{Timeout: 30 * time.Second}
-		resp, err := httpClient.Do(httpReq)
-
-		if err != nil {
-			log.Error(err, "failed to send request", "url", url)
-			return ctrl.Result{}, err
-		}
-
-		body, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil {
-			return ctrl.Result{}, readErr
-		}
-
-		log.Info("server response",
-			"url", url,
-			"status", resp.StatusCode,
-			"body", string(body),
-			"endpointA", endpointA,
-			"endpointB", endpointB,
-		)
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return ctrl.Result{}, fmt.Errorf(
-				"controller returned status %d for tunnel %s-%s: %s",
-				resp.StatusCode, endpointA, endpointB, string(body),
-			)
-		}
-
-		var createResp CreateTunnelResponse
-		if err := json.Unmarshal(body, &createResp); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to parse controller response for tunnel %s-%s: %w", endpointA, endpointB, err)
-		}
-
-		if createResp.ID == "" {
-			return ctrl.Result{}, fmt.Errorf("controller response missing id for tunnel %s-%s: %s", endpointA, endpointB, string(body))
-		}
-
-		storedTunnels[key] = StoredTunnel{
-			ID:        createResp.ID,
-			EndpointA: endpointA,
-			EndpointB: endpointB,
-		}
-
 	}
-
-	if err := r.saveStoredTunnels(ctx, ccips, cm, storedTunnels); err != nil {
-		return ctrl.Result{}, err
+	result := ctrl.Result{}
+	if !nextAttemptAt.IsZero() {
+		result.RequeueAfter = nextAttemptAt.Sub(ccipsNow(r.Now))
+		if result.RequeueAfter <= 0 {
+			result.RequeueAfter = time.Millisecond
+		}
 	}
-
-	return ctrl.Result{}, nil
+	return result, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *CcipsOverlayReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.APIReader = mgr.GetAPIReader()
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&l2smv1.CcipsOverlay{}).
+		Owns(&corev1.ConfigMap{}).
 		Named("ccipsoverlay").
 		Complete(r)
 }
