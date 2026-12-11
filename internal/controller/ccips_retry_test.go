@@ -319,3 +319,43 @@ func TestCcipsSlowLaterTunnelDoesNotRestartEarlierRetryDelay(t *testing.T) {
 		t.Fatalf("retry delay was restarted after later request: %+v %v", result, err)
 	}
 }
+
+func TestCcipsCreationResponseFormats(t *testing.T) {
+	const id = "7d645cd3-0428-46d8-b43a-982675f90ab7"
+	for _, kind := range []string{"overlay", "interoverlay"} {
+		for _, body := range []string{`"` + id + `"`, `{"id":"` + id + `"}`} {
+			t.Run(kind+"/"+body, func(t *testing.T) {
+				h := newCcipsRetryHarness(t, kind, []l2smv1.Tunnel{{EndpointA: "a", EndpointB: "b"}})
+				posts := 0
+				setCcipsTransport(t, func(req *http.Request) (*http.Response, error) {
+					posts++
+					return ccipsResponse(http.StatusOK, body), nil
+				})
+				for i := 0; i < 2; i++ {
+					result, err := h.run()
+					if err != nil || result.RequeueAfter != 0 || result.Requeue {
+						t.Fatalf("unexpected reconciliation result: %+v, %v", result, err)
+					}
+				}
+				entry := h.entry(t, "a__b")
+				if !ccipsCreated(entry) || entry.ID != id || entry.NextAttemptAt != nil || posts != 1 {
+					t.Fatalf("successful ID not persisted or POST repeated: entry=%+v posts=%d", entry, posts)
+				}
+			})
+		}
+	}
+}
+
+func TestCcipsCreationRejectsInvalidIDs(t *testing.T) {
+	for _, body := range []string{`""`, `"   "`, `null`, `{}`, `{"id":" "}`, `123`, `[]`, `"unterminated`, `"id" {}`} {
+		t.Run(body, func(t *testing.T) {
+			setCcipsTransport(t, func(req *http.Request) (*http.Response, error) {
+				return ccipsResponse(http.StatusOK, body), nil
+			})
+			id, err := postCcipsTunnel(context.Background(), "http://ccips.test/ccips", []byte(`{}`), "key")
+			if err == nil || id != "" {
+				t.Fatalf("invalid response accepted: id=%q err=%v", id, err)
+			}
+		})
+	}
+}

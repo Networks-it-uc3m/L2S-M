@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -255,11 +256,19 @@ func postCcipsTunnel(ctx context.Context, url string, raw []byte, requestKey str
 		}
 		return "", failure
 	}
+	// CCIPS returns a JSON string ID; retain compatibility with object responses.
 	var result CreateTunnelResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("invalid CCIPS creation response: %w", err)
+	trimmed := bytes.TrimSpace(body)
+	var decodeErr error
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		decodeErr = json.Unmarshal(trimmed, &result.ID)
+	} else {
+		decodeErr = json.Unmarshal(trimmed, &result)
 	}
-	if result.ID == "" {
+	if decodeErr != nil {
+		return "", fmt.Errorf("invalid CCIPS creation response: %w", decodeErr)
+	}
+	if strings.TrimSpace(result.ID) == "" {
 		return "", fmt.Errorf("CCIPS creation response missing tunnel id")
 	}
 	return result.ID, nil
