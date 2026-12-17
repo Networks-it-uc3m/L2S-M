@@ -74,7 +74,7 @@ func (r *L2NetworkReconciler) ensureIDS(ctx context.Context, n *l2smv1.L2Network
 	}
 	attachment := networkannotation.NetworkAnnotation{Name: nad.Name, Namespace: nad.Namespace}
 	attachment.GenerateIPv6Address()
-	resources, err := ids.GenerateExternalResources(n, networkannotation.MultusAnnotationToString([]networkannotation.NetworkAnnotation{attachment}))
+	resources, err := ids.GenerateExternalResources(n, networkannotation.MultusAnnotationToString([]networkannotation.NetworkAnnotation{attachment}), fmt.Sprintf("br%s", port))
 	if err != nil {
 		return err
 	}

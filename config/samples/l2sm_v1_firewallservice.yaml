@@ -1,0 +1,13 @@
+apiVersion: l2sm.l2sm.k8s.local/v1
+kind: FirewallService
+metadata:
+  name: protect-server
+spec:
+  network: example-production-network   # production L2Network the server is attached to
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: server
+  allowedTraffic:
+    - protocol: TCP
+      port: 80
+  # active is omitted on purpose: the API server defaults it to false

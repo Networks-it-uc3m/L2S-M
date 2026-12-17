@@ -1,0 +1,139 @@
+# Copyright 2024 Universidad Carlos III de Madrid
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Pods of the video example, all on the video network:
+#   video-server  (control-plane) streams a test video to the multicast group 239.1.1.1:5004
+#   viewer1/2     (worker)        watch it: a player that logs the frames it decodes
+#   attacker      (worker)        sends unicast traffic (ping) to the server
+# The multicast pods get a route 224.0.0.0/4 via net1 from an init container, so
+# that the stream goes through the L2S-M network and not through eth0.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: video-server
+  labels:
+    l2sm: "true"
+    app.kubernetes.io/name: video-server
+  annotations:
+    l2sm/networks: '[{"name":"video-network","ips":["10.30.0.10/24"]}]'
+spec:
+  nodeName: l2sm-test-control-plane
+  initContainers:
+  - name: multicast-route
+    image: nicolaka/netshoot:v0.13
+    command: ["ip", "route", "add", "224.0.0.0/4", "dev", "net1"]
+    securityContext:
+      capabilities:
+        add: ["NET_ADMIN"]
+  containers:
+  - name: video
+    image: jrottenberg/ffmpeg:4.4-alpine
+    # Endless test video (MPEG-2 in MPEG-TS), in real time, 1316-byte packets
+    # (7 TS packets of 188 bytes: they fit in the 1400-byte MTU of the network)
+    command: ["sh", "-c"]
+    args:
+    - >-
+      exec ffmpeg -hide_banner -loglevel warning -re
+      -f lavfi -i testsrc2=size=640x360:rate=25
+      -c:v mpeg2video -b:v 1M -f mpegts
+      "udp://239.1.1.1:5004?pkt_size=1316&ttl=1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: viewer1
+  labels:
+    l2sm: "true"
+    app.kubernetes.io/name: viewer
+  annotations:
+    l2sm/networks: '[{"name":"video-network","ips":["10.30.0.21/24"]}]'
+spec:
+  nodeName: l2sm-test-worker
+  initContainers:
+  - name: multicast-route
+    image: nicolaka/netshoot:v0.13
+    command: ["ip", "route", "add", "224.0.0.0/4", "dev", "net1"]
+    securityContext:
+      capabilities:
+        add: ["NET_ADMIN"]
+  containers:
+  - name: viewer
+    image: jrottenberg/ffmpeg:4.4-alpine
+    # A player without a screen: it joins the group (through net1, thanks to the
+    # route) and decodes the stream all the time, discarding the images. Every
+    # half second it logs its progress (frame=N, fps=...). If the stream stops
+    # for 5 s it exits and starts again.
+    command: ["sh", "-c"]
+    args:
+    - >-
+      while true; do
+      ffmpeg -hide_banner -loglevel error -nostats
+      -i "udp://239.1.1.1:5004?timeout=5000000"
+      -f null -progress pipe:1 - ;
+      sleep 1;
+      done
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: viewer2
+  labels:
+    l2sm: "true"
+    app.kubernetes.io/name: viewer
+  annotations:
+    l2sm/networks: '[{"name":"video-network","ips":["10.30.0.22/24"]}]'
+spec:
+  nodeName: l2sm-test-worker
+  initContainers:
+  - name: multicast-route
+    image: nicolaka/netshoot:v0.13
+    command: ["ip", "route", "add", "224.0.0.0/4", "dev", "net1"]
+    securityContext:
+      capabilities:
+        add: ["NET_ADMIN"]
+  containers:
+  - name: viewer
+    image: jrottenberg/ffmpeg:4.4-alpine
+    # A player without a screen: it joins the group (through net1, thanks to the
+    # route) and decodes the stream all the time, discarding the images. Every
+    # half second it logs its progress (frame=N, fps=...). If the stream stops
+    # for 5 s it exits and starts again.
+    command: ["sh", "-c"]
+    args:
+    - >-
+      while true; do
+      ffmpeg -hide_banner -loglevel error -nostats
+      -i "udp://239.1.1.1:5004?timeout=5000000"
+      -f null -progress pipe:1 - ;
+      sleep 1;
+      done
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: attacker
+  labels:
+    l2sm: "true"
+    app.kubernetes.io/name: attacker
+    # Marks this pod for 04-quarantine-attacker.yaml. On its own it does nothing:
+    # the pod is only moved when that QuarantinePodRequest is created.
+    security.l2sm/demo-role: attacker
+  annotations:
+    l2sm/networks: '[{"name":"video-network","ips":["10.30.0.66/24"]}]'
+spec:
+  nodeName: l2sm-test-worker
+  containers:
+  - name: attacker
+    image: nicolaka/netshoot:v0.13
+    command: ["sh", "-c", "sleep infinity"]

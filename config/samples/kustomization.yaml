@@ -21,4 +21,5 @@ resources:
 - l2sm_v1_quarantinepodrequest.yaml
 - l2sm_v1_ccipsoverlay.yaml
 - l2sm_v1_ccipsinteroverlay.yaml
+- l2sm_v1_firewallservice.yaml
 #+kubebuilder:scaffold:manifestskustomizesamples

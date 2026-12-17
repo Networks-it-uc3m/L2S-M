@@ -8,7 +8,7 @@ import (
 )
 
 func TestSuricataUsesCachedImage(t *testing.T) {
-	deployment := generateSuricataDeployment(&l2smv1.IdsRules{Node: "ids-node"}, "test-network", "[]", "test")
+	deployment := generateSuricataDeployment(&l2smv1.IdsRules{Node: "ids-node"}, "test-network", "[]", "test", "br1")
 	container := deployment.Spec.Template.Spec.Containers[0]
 	if container.ImagePullPolicy != corev1.PullIfNotPresent {
 		t.Fatalf("cached IDS image would require registry access: %s", container.ImagePullPolicy)

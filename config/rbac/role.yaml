@@ -78,6 +78,7 @@ rules:
   resources:
   - ccipsinteroverlays
   - ccipsoverlays
+  - firewallservices
   - l2networks
   - networkedgedevices
   - overlays
@@ -95,6 +96,7 @@ rules:
   resources:
   - ccipsinteroverlays/finalizers
   - ccipsoverlays/finalizers
+  - firewallservices/finalizers
   - l2networks/finalizers
   - networkedgedevices/finalizers
   - overlays/finalizers
@@ -106,6 +108,7 @@ rules:
   resources:
   - ccipsinteroverlays/status
   - ccipsoverlays/status
+  - firewallservices/status
   - l2networks/status
   - networkedgedevices/status
   - overlays/status

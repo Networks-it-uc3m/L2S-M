@@ -30,7 +30,7 @@ import (
 )
 
 // GenerateExternalResources orchestrates the creation of the ConfigMap and Deployment.
-func GenerateExternalResources(network *l2smv1.L2Network, netAttachString string) ([]client.Object, error) {
+func GenerateExternalResources(network *l2smv1.L2Network, netAttachString string, bridgeName string) ([]client.Object, error) {
 	if network == nil {
 		return nil, fmt.Errorf("network is nil")
 	}
@@ -55,7 +55,7 @@ func GenerateExternalResources(network *l2smv1.L2Network, netAttachString string
 
 	// 2. Create the Suricata Deployment
 	// We pass the ConfigMap name AND the custom sources so we can mount the refs
-	suri := generateSuricataDeployment(network.Spec.Ids, network.Name, netAttachString, namespace)
+	suri := generateSuricataDeployment(network.Spec.Ids, network.Name, netAttachString, namespace, bridgeName)
 	resArray = append(resArray, suri)
 
 	return resArray, nil
@@ -101,7 +101,7 @@ func constructConfigMap(network *l2smv1.L2Network, namespace string) (*corev1.Co
 }
 
 // generateSuricataDeployment creates the deployment definition
-func generateSuricataDeployment(idsRules *l2smv1.IdsRules, networkName, netAttachAnnotation, namespace string) *appsv1.Deployment {
+func generateSuricataDeployment(idsRules *l2smv1.IdsRules, networkName, netAttachAnnotation, namespace, bridgeName string) *appsv1.Deployment {
 	labels := map[string]string{
 		"app":            "suricata-ids",
 		"l2sm/component": "ids",
@@ -155,6 +155,26 @@ func generateSuricataDeployment(idsRules *l2smv1.IdsRules, networkName, netAttac
 					},
 				},
 				Spec: corev1.PodSpec{
+					// hostPID lets the init container enter the node network namespace
+					// (nsenter -t 1 -n), where the Linux bridge of the IDS port lives.
+					HostPID: true,
+					// Before Suricata starts, the bridge of the IDS port stops learning MACs
+					// (ageing_time 0). If it learns them, it drops the unicast copies coming
+					// from the mirror port and the IDS goes blind.
+					InitContainers: []corev1.Container{
+						{
+							Name:            "disable-bridge-learning",
+							Image:           "jasonish/suricata:latest",
+							ImagePullPolicy: corev1.PullIfNotPresent,
+							Command:         []string{"/bin/sh", "-c"},
+							Args: []string{
+								fmt.Sprintf("nsenter -t 1 -n -- ip link set %[1]s type bridge ageing_time 0 && nsenter -t 1 -n -- ip -d link show %[1]s | grep -o 'ageing_time [0-9]*'", bridgeName),
+							},
+							SecurityContext: &corev1.SecurityContext{
+								Privileged: &privileged,
+							},
+						},
+					},
 					Containers: []corev1.Container{
 						{
 							Name:            "suricata",

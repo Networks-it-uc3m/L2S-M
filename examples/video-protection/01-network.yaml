@@ -1,0 +1,53 @@
+# Copyright 2024 Universidad Carlos III de Madrid
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The video network: one L2 network for the video server, its viewers and an
+# attacker, watched by a Suricata IDS that receives a copy of its traffic.
+apiVersion: l2sm.l2sm.k8s.local/v1
+kind: L2Network
+metadata:
+  name: video-network
+  labels:
+    l2sm/example: video-protection
+    l2sm/role: production
+spec:
+  type: vnet
+  networkCIDR: "10.30.0.0/24"
+  podAddressRange: "10.30.0.0/24"
+  ids:
+    enabled: true
+    node: l2sm-test-control-plane
+    profile: suricata
+    homeNetCidr:
+      - "10.30.0.0/24"
+    useEmergingThreatsOpen: false
+    customRuleSources:
+      - name: video-ids-rules
+        configMapRef:
+          name: video-ids-rules
+---
+# Quarantine network of the video demo: same addressing as video-network, nobody else
+# in it. A pod moved here keeps its IP and its attachment, but it can no longer reach
+# anything in video-network (ONOS does not forward between networks).
+apiVersion: l2sm.l2sm.k8s.local/v1
+kind: L2Network
+metadata:
+  name: video-quarantine
+  labels:
+    l2sm/example: video-protection
+    l2sm/role: quarantine
+spec:
+  type: vnet
+  networkCIDR: "10.30.0.0/24"
+  podAddressRange: "10.30.0.0/24"

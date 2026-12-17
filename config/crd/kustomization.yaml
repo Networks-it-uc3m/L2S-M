@@ -22,6 +22,7 @@ resources:
 - bases/l2sm.l2sm.k8s.local_quarantinepodrequests.yaml
 - bases/l2sm.l2sm.k8s.local_ccipsoverlays.yaml
 - bases/l2sm.l2sm.k8s.local_ccipsinteroverlays.yaml
+- bases/l2sm.l2sm.k8s.local_firewallservices.yaml
 #+kubebuilder:scaffold:crdkustomizeresource
 
 patches:
