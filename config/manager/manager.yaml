@@ -96,6 +96,7 @@ spec:
         - name: DNS_PORT_NUMBER
           value: "30808"
         image: controller:latest
+        imagePullPolicy: Always
         name: manager
         securityContext:
           allowPrivilegeEscalation: false

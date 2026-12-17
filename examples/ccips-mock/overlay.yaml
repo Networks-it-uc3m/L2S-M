@@ -1,0 +1,17 @@
+apiVersion: l2sm.l2sm.k8s.local/v1
+kind: CcipsOverlay
+metadata:
+  name: ccips-mock-example
+  namespace: default
+spec:
+  # Suitable when L2S-M runs locally on the same host as mock_ccips.py.
+  controllerIp: 127.0.0.1
+  nodes:
+    - l2sm-test-worker
+    - l2sm-test-worker2
+  tunnels:
+    - endpointA: l2sm-test-worker
+      endpointB: l2sm-test-worker2
+  encAlg: ["aes-cbc"]
+  intAlg: ["sha2-256"]
+  # Omitted lifetimes default to 1500 and 3000.

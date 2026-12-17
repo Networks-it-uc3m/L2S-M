@@ -1,0 +1,29 @@
+apiVersion: l2sm.l2sm.k8s.local/v1
+kind: CcipsOverlay
+metadata:
+  labels:
+    app.kubernetes.io/name: controllermanager
+    app.kubernetes.io/managed-by: kustomize
+  name: ccipsoverlay-sample
+spec:
+  controllerIp: 172.18.0.4
+  nodes:
+   - l2sm-test-worker
+   - l2sm-test-worker2
+   - l2sm-test-control-plane
+  tunnels:
+   - endpointA: l2sm-test-worker
+     endpointB: l2sm-test-worker2
+  #  - endpointA: l2sm-test-control-plane
+  #    endpointB: l2sm-test-worker
+  #  - endpointA: l2sm-test-control-plane
+  #    endpointB: l2sm-test-worker2
+  # Optional settings; omitted or blank algorithm lists are sent as [].
+  # encAlg: ["aes-cbc"]
+  # intAlg: ["sha2-256"]
+  # Empty alternatives: encAlg: [] or encAlg: (YAML null).
+  # Omitted lifetimes default to nTime 1500 (soft) and 3000 (hard).
+  # softLifetime:
+  #   nTime: 1500
+  # hardLifetime:
+  #   nTime: 3000

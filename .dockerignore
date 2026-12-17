@@ -1,0 +1,12 @@
+# The manager Dockerfile needs only Go sources and module manifests.
+**
+!Dockerfile*
+!.dockerignore
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!api/
+!api/**
+!internal/
+!internal/**

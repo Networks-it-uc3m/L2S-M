@@ -1,0 +1,18 @@
+apiVersion: l2sm.l2sm.k8s.local/v1
+kind: CcipsInterOverlay
+metadata:
+  labels:
+    app.kubernetes.io/name: controllermanager
+    app.kubernetes.io/managed-by: kustomize
+  name: ccipsinteroverlay-sample
+spec:
+  # TODO(user): Add fields here
+  # Optional settings; omitted or blank algorithm lists are sent as [].
+  # encAlg: ["aes-cbc"]
+  # intAlg: ["sha2-256"]
+  # Empty alternatives: encAlg: [] or encAlg: (YAML null).
+  # Omitted lifetimes default to nTime 1500 (soft) and 3000 (hard).
+  # softLifetime:
+  #   nTime: 1500
+  # hardLifetime:
+  #   nTime: 3000
