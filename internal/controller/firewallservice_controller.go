@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -62,7 +61,6 @@ type FirewallServiceReconciler struct {
 // +kubebuilder:rbac:groups=l2sm.l2sm.k8s.local,resources=firewallservices/finalizers,verbs=update
 // +kubebuilder:rbac:groups=l2sm.l2sm.k8s.local,resources=l2networks,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile makes sure the firewall of a FirewallService exists and, according to
 // spec.active, isolates the server behind it, inside the production network:
@@ -137,7 +135,7 @@ func (r *FirewallServiceReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return r.setErrorStatus(ctx, &sp, fmt.Sprintf("pod %s is not scheduled on a node yet", server.Name))
 	}
 	firewallName := protection.FirewallName(&sp)
-	var firewall appsv1.Deployment
+	var firewall corev1.Pod
 	err = r.Get(ctx, types.NamespacedName{Name: firewallName, Namespace: sp.Namespace}, &firewall)
 	if apierrors.IsNotFound(err) {
 		newFirewall := protection.BuildFirewall(&sp, serverIP, server.Spec.NodeName, sdnController())
@@ -151,9 +149,15 @@ func (r *FirewallServiceReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	} else if err != nil {
 		return ctrl.Result{}, err
 	} else if !metav1.IsControlledBy(&firewall, &sp) {
-		return r.setErrorStatus(ctx, &sp, fmt.Sprintf("Deployment %s already exists and is not owned by this FirewallService", firewallName))
+		return r.setErrorStatus(ctx, &sp, fmt.Sprintf("pod %s already exists and is not owned by this FirewallService", firewallName))
+	} else if firewall.Status.Phase == corev1.PodFailed {
+		// Nobody replaces a bare pod: delete it, the next Reconcile creates it again
+		if err := r.Delete(ctx, &firewall); client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		}
+		logger.Info("Failed firewall pod deleted, it will be created again", "firewall", firewallName)
 	}
-	firewallReady := firewall.Status.ReadyReplicas > 0
+	firewallReady := firewall.DeletionTimestamp == nil && firewallPodReady(&firewall)
 
 	// 5. Isolate or release the server according to spec.active. The status remembers
 	//    what has been done, and is saved after each layer.
@@ -424,7 +428,7 @@ func (r *FirewallServiceReconciler) rewire(ctx context.Context, sp *l2smv1.Firew
 	}
 }
 
-// firewallPod returns the running pod of the firewall Deployment of a FirewallService.
+// firewallPod returns the running firewall pod of a FirewallService.
 func (r *FirewallServiceReconciler) firewallPod(ctx context.Context, sp *l2smv1.FirewallService) (*corev1.Pod, error) {
 	var fwPods corev1.PodList
 	if err := r.List(ctx, &fwPods, client.InNamespace(sp.Namespace), client.MatchingLabels{
@@ -440,6 +444,17 @@ func (r *FirewallServiceReconciler) firewallPod(ctx context.Context, sp *l2smv1.
 		}
 	}
 	return nil, fmt.Errorf("no running firewall pod")
+}
+
+// firewallPodReady reports whether the firewall pod is Ready: its readiness probe
+// passes only while br0 is up (net1 plugged in and the production network in ONOS).
+func firewallPodReady(pod *corev1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 // podInterface returns the interface name (net1, net2...) and the switch port number
@@ -586,8 +601,7 @@ func (r *FirewallServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&l2smv1.FirewallService{}).
-		Owns(&appsv1.Deployment{}). // the firewall
-		Owns(&corev1.Pod{}).        // the one-shot rewire pods
+		Owns(&corev1.Pod{}). // the firewall pod and the one-shot rewire pods
 		Named("firewallservice").
 		Complete(r)
 }

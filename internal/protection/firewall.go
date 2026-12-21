@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"strings"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -42,7 +41,7 @@ type SDNController struct {
 	Auth string // user:password
 }
 
-// FirewallName returns the name of the firewall Deployment of a FirewallService.
+// FirewallName returns the name of the firewall pod of a FirewallService.
 func FirewallName(sp *l2smv1.FirewallService) string {
 	return sp.Name + FirewallSuffix
 }
@@ -149,10 +148,14 @@ while true; do
 done
 `
 
-// BuildFirewall returns the firewall Deployment of a FirewallService: one privileged
-// pod on the server node with a single L2S-M interface (net1, production network).
+// BuildFirewall returns the firewall pod of a FirewallService: one privileged pod on
+// the server node with a single L2S-M interface (net1, production network).
 // rewire.sh adds its second leg (net2, towards the server) when the server is isolated.
-func BuildFirewall(sp *l2smv1.FirewallService, serverIP, serverNode string, sdn SDNController) *appsv1.Deployment {
+// It is a bare pod with a fixed name, not a Deployment: the L2S-M pod webhook needs the
+// pod name to reserve its attachment, and the pods of a Deployment only get their name
+// after admission. A fixed name also means there are never two firewalls at once. The
+// FirewallService controller owns the pod and creates it again if it disappears.
+func BuildFirewall(sp *l2smv1.FirewallService, serverIP, serverNode string, sdn SDNController) *corev1.Pod {
 	labels := map[string]string{
 		"app":                   FirewallAppLabel,
 		"l2sm":                  "true",
@@ -164,57 +167,43 @@ func BuildFirewall(sp *l2smv1.FirewallService, serverIP, serverNode string, sdn 
 	script := fmt.Sprintf(firewallScript, sp.Spec.Network,
 		strings.Join(FirewallRules(serverIP, sp.Spec.AllowedTraffic), "\n"))
 
-	replicas := int32(1)
 	privileged := true
 
-	return &appsv1.Deployment{
+	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      FirewallName(sp),
-			Namespace: sp.Namespace,
-			Labels:    labels,
+			Name:        FirewallName(sp),
+			Namespace:   sp.Namespace,
+			Labels:      labels,
+			Annotations: map[string]string{networkannotation.L2SM_NETWORK_ANNOTATION: networks},
 		},
-		Spec: appsv1.DeploymentSpec{
-			Replicas: &replicas,
-			// Never two firewalls at once: both would bridge towards the same server
-			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
-			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{
-				"app":                   FirewallAppLabel,
-				"l2sm/firewall-service": sp.Name,
-			}},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels:      labels,
-					Annotations: map[string]string{networkannotation.L2SM_NETWORK_ANNOTATION: networks},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyAlways,
+			NodeName:      serverNode,
+			Containers: []corev1.Container{{
+				Name:            "firewall",
+				Image:           FirewallImage,
+				Command:         []string{"/bin/sh", "-c", script},
+				SecurityContext: &corev1.SecurityContext{Privileged: &privileged},
+				Env: []corev1.EnvVar{
+					{Name: "SDN_URL", Value: sdn.URL},
+					{Name: "SDN_AUTH", Value: sdn.Auth},
 				},
-				Spec: corev1.PodSpec{
-					NodeName: serverNode,
-					Containers: []corev1.Container{{
-						Name:            "firewall",
-						Image:           FirewallImage,
-						Command:         []string{"/bin/sh", "-c", script},
-						SecurityContext: &corev1.SecurityContext{Privileged: &privileged},
-						Env: []corev1.EnvVar{
-							{Name: "SDN_URL", Value: sdn.URL},
-							{Name: "SDN_AUTH", Value: sdn.Auth},
-						},
-						ReadinessProbe: &corev1.Probe{
-							ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
-								// Ready only while br0 is up (net1 plugged in, production network exists)
-								Command: []string{"sh", "-c", `[ "$(cat /sys/class/net/br0/operstate 2>/dev/null)" = up ]`},
-							}},
-							PeriodSeconds: 5,
-						},
-						LivenessProbe: &corev1.Probe{
-							ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
-								// The watch loop writes a heartbeat every 5 s; if it stops, restart the container
-								Command: []string{"sh", "-c", `[ $(( $(date +%s) - $(cat /tmp/heartbeat 2>/dev/null || echo 0) )) -lt 30 ]`},
-							}},
-							InitialDelaySeconds: 10,
-							PeriodSeconds:       10,
-						},
+				ReadinessProbe: &corev1.Probe{
+					ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
+						// Ready only while br0 is up (net1 plugged in, production network exists)
+						Command: []string{"sh", "-c", `[ "$(cat /sys/class/net/br0/operstate 2>/dev/null)" = up ]`},
 					}},
+					PeriodSeconds: 5,
 				},
-			},
+				LivenessProbe: &corev1.Probe{
+					ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
+						// The watch loop writes a heartbeat every 5 s; if it stops, restart the container
+						Command: []string{"sh", "-c", `[ $(( $(date +%s) - $(cat /tmp/heartbeat 2>/dev/null || echo 0) )) -lt 30 ]`},
+					}},
+					InitialDelaySeconds: 10,
+					PeriodSeconds:       10,
+				},
+			}},
 		},
 	}
 }
