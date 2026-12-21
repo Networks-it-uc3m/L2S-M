@@ -33,7 +33,7 @@ spec:
       hostNetwork: true
       containers:
         - name: l2sm-switch
-          image: alexdecb/l2sm-ned:2.7.1
+          image: lewisfelix24/talpa-cybernemo:dev
           resources: {}
           # command: ["/bin/sh"]
           # args: ["-c", "sleep infinity"]

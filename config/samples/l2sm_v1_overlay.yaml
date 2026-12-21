@@ -31,7 +31,7 @@ spec:
     spec:
       containers:
         - name: l2sm-switch
-          image: alexdecb/l2sm-switch:2.7
+          image: lewisfelix24/talpa-cybernemo:dev
           resources: {}
           env:
           - name: NODENAME

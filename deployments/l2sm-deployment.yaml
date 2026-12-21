@@ -796,8 +796,65 @@ spec:
                   type: string
                 description: Existing Pods in the network
                 type: object
+              attachmentError:
+                type: string
+              attachmentManaged:
+                type: boolean
               connectedPodCount:
                 default: 0
+                type: integer
+              interClusterAttachment:
+                description: |-
+                  InterClusterAttachment records the original targets until teardown completes.
+                  Replacement is serialized so the old targets are never overwritten.
+                properties:
+                  address:
+                    type: string
+                  bridge:
+                    type: string
+                  id:
+                    type: string
+                  internalEndpoint:
+                    type: string
+                  nadName:
+                    type: string
+                  nadNamespace:
+                    type: string
+                  nadUID:
+                    type: string
+                  nedName:
+                    type: string
+                  nedNamespace:
+                    type: string
+                  nedUID:
+                    type: string
+                  node:
+                    type: string
+                  phase:
+                    type: string
+                  provider:
+                    type: string
+                  providerEndpoint:
+                    type: string
+                  providerURL:
+                    type: string
+                  switch:
+                    type: string
+                required:
+                - address
+                - id
+                - nadNamespace
+                - nedName
+                - nedNamespace
+                - nedUID
+                - node
+                - phase
+                - provider
+                - providerURL
+                - switch
+                type: object
+              observedGeneration:
+                format: int64
                 type: integer
               internalConnectivity:
                 default: Unavailable

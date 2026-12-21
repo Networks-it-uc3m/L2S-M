@@ -51,7 +51,7 @@ spec:
       hostNetwork: true
       containers:
         - name: l2sm-ned
-          image: alexdecb/l2sm-ned:2.7.1
+          image: lewisfelix24/talpa-cybernemo:dev
           resources: {}
           command: ["./setup_ned.sh"]
           ports:

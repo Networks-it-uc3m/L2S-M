@@ -105,7 +105,7 @@ spec:
       hostNetwork: true
       containers:
         - name: l2sm-ned
-          image: alexdecb/l2sm-switch:1.2.9
+          image: lewisfelix24/talpa-cybernemo:dev
           command: ["./setup_ned.sh"]
           securityContext:
             capabilities:

@@ -139,6 +139,10 @@ type PodAllocation struct {
 
 // L2NetworkStatus defines the observed state of L2Network
 type L2NetworkStatus struct {
+	InterClusterAttachment *InterClusterAttachment `json:"interClusterAttachment,omitempty"`
+	ObservedGeneration     int64                   `json:"observedGeneration,omitempty"`
+	AttachmentError        string                  `json:"attachmentError,omitempty"`
+	AttachmentManaged      bool                    `json:"attachmentManaged,omitempty"`
 	// PodAllocations tracks membership independently of IP family and makes retries idempotent.
 	// +optional
 	PodAllocations map[string]PodAllocation `json:"podAllocations,omitempty"`
@@ -187,4 +191,25 @@ type L2NetworkList struct {
 
 func init() {
 	SchemeBuilder.Register(&L2Network{}, &L2NetworkList{})
+}
+
+// InterClusterAttachment records the original targets until teardown completes.
+// Replacement is serialized so the old targets are never overwritten.
+type InterClusterAttachment struct {
+	ID               string `json:"id"`
+	Phase            string `json:"phase"`
+	NEDUID           string `json:"nedUID"`
+	NEDName          string `json:"nedName"`
+	NEDNamespace     string `json:"nedNamespace"`
+	Node             string `json:"node"`
+	Address          string `json:"address"`
+	Switch           string `json:"switch"`
+	Provider         string `json:"provider"`
+	ProviderURL      string `json:"providerURL"`
+	NADNamespace     string `json:"nadNamespace"`
+	NADName          string `json:"nadName,omitempty"`
+	NADUID           string `json:"nadUID,omitempty"`
+	Bridge           string `json:"bridge,omitempty"`
+	InternalEndpoint string `json:"internalEndpoint,omitempty"`
+	ProviderEndpoint string `json:"providerEndpoint,omitempty"`
 }
