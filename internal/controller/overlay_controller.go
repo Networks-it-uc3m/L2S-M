@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 
 	l2smv1 "github.com/Networks-it-uc3m/L2S-M/api/v1"
@@ -42,6 +43,7 @@ import (
 
 // OverlayReconciler reconciles a Overlay object
 type OverlayReconciler struct {
+	APIReader client.Reader
 	client.Client
 	Scheme                  *runtime.Scheme
 	MonitoringClientFactory monitoringnetwork.ClientFactory
@@ -109,11 +111,12 @@ func (r *OverlayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	} else {
 		// The object is being deleted
 		if controllerutil.ContainsFinalizer(overlay, l2smFinalizer) {
-			// our finalizer is present, so lets handle any external dependency
-			if err = r.deleteExternalResources(ctx, overlay); err != nil {
-				// if fail to delete the external dependency here, return with error
-				// so that it can be retried.
+			ready, err := r.drainOverlay(ctx, overlay)
+			if err != nil {
 				return ctrl.Result{}, err
+			}
+			if !ready {
+				return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 			}
 
 			if overlay.Spec.Monitor != nil {
@@ -164,6 +167,7 @@ func (r *OverlayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OverlayReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.APIReader = mgr.GetAPIReader()
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &appsv1.ReplicaSet{}, setOwnerKeyOverlay, func(rawObj client.Object) []string {
 		// grab the replica set object, extract the owner...
 		replicaSet := rawObj.(*appsv1.ReplicaSet)
@@ -269,13 +273,54 @@ func (r *OverlayReconciler) deleteMonitoringNetwork(overlay *l2smv1.Overlay) err
 	return manager.Delete(overlay.Name)
 }
 
-func (r *OverlayReconciler) deleteExternalResources(ctx context.Context, overlay *l2smv1.Overlay) error {
-	opts := []client.DeleteAllOfOption{
-		client.InNamespace(overlay.Namespace),
-		client.MatchingLabels{"overlay": overlay.Name},
+// Fence new allocations before releasing the overlay finalizer. Owned NADs
+// are garbage collected together with the other owner-referenced children.
+// Never delete by a label alone or dismantle pod/IDS/firewall wiring here.
+func (r *OverlayReconciler) drainOverlay(ctx context.Context, overlay *l2smv1.Overlay) (bool, error) {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
 	}
-	r.Client.DeleteAllOf(ctx, &nettypes.NetworkAttachmentDefinition{}, opts...)
-	return nil
+	var list nettypes.NetworkAttachmentDefinitionList
+	if err := reader.List(ctx, &list, client.InNamespace(overlay.Namespace)); err != nil {
+		return false, err
+	}
+	ready := true
+	for i := range list.Items {
+		nad := &list.Items[i]
+		if !metav1.IsControlledBy(nad, overlay) {
+			continue
+		}
+		if nad.Annotations[drainingAnnotation] == "" {
+			base := nad.DeepCopy()
+			if nad.Annotations == nil {
+				nad.Annotations = map[string]string{}
+			}
+			nad.Annotations[drainingAnnotation] = string(overlay.UID)
+			if err := r.Patch(ctx, nad, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+				return false, err
+			}
+		}
+		for key, raw := range nad.Annotations {
+			if !strings.HasPrefix(key, reservationPrefix) {
+				continue
+			}
+			var claim portReservation
+			if err := json.Unmarshal([]byte(raw), &claim); err != nil {
+				return false, fmt.Errorf("read reservation on %s: %w", nad.Name, err)
+			}
+			if claim.Owner.Kind != legacyNEDOwner {
+				ready = false
+			}
+		}
+		// Preserve older pod reservations that only have a used-<node> label.
+		for label, value := range nad.Labels {
+			if node, ok := strings.CutPrefix(label, networkannotation.NET_ATTACH_LABEL_PREFIX); ok && value == "true" && nad.Annotations[portKey(node)] == "" {
+				ready = false
+			}
+		}
+	}
+	return ready, nil
 }
 
 type OverlayConfigJson struct {

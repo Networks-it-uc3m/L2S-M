@@ -49,7 +49,7 @@ var _ = Describe("FirewallService Controller", func() {
 						Name:      resourceName,
 						Namespace: "default",
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: l2smv1.FirewallServiceSpec{Network: "production", PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "server"}}, AllowedTraffic: []l2smv1.TrafficRule{{Protocol: "ICMP"}}},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}

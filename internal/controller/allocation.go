@@ -24,6 +24,8 @@ import (
 )
 
 const allocationIDAnnotation = "l2sm.l2sm.k8s.local/allocation-id"
+const drainingAnnotation = "l2sm.l2sm.k8s.local/overlay-draining"
+const legacyNEDOwner = "LegacyNED"
 const reservationPrefix = "l2sm.l2sm.k8s.local/port-"
 
 var allocationBackoff = wait.Backoff{Steps: 16, Duration: 5 * time.Millisecond, Factor: 1.5, Jitter: .1, Cap: 200 * time.Millisecond}
@@ -122,7 +124,7 @@ func (a allocationStore) reservePort(ctx context.Context, namespace, node string
 			n := &list.Items[i]
 			// Fresh overlay NADs have no used-<node> label until first allocation.
 			used := n.Labels[label]
-			if used == "true" || n.Annotations[key] != "" || n.DeletionTimestamp != nil {
+			if n.Annotations[drainingAnnotation] != "" || used == "true" || n.Annotations[key] != "" || n.DeletionTimestamp != nil {
 				continue
 			}
 			base := n.DeepCopy()
@@ -279,7 +281,7 @@ func (a allocationStore) releaseOwnedPorts(ctx context.Context, namespace string
 				return err
 			}
 			actual := reservation.Owner
-			if actual.Kind == owner.Kind && actual.Namespace == owner.Namespace && actual.Name == owner.Name && actual.ID == owner.ID {
+			if actual.Kind == owner.Kind && actual.Namespace == owner.Namespace && actual.Name == owner.Name && actual.ID == owner.ID && (owner.Scope == "" || actual.Scope == owner.Scope) {
 				if err := a.releasePort(ctx, client.ObjectKeyFromObject(&nad), reservation.Node, actual); err != nil {
 					return err
 				}
@@ -330,6 +332,9 @@ func (a allocationStore) adoptPort(ctx context.Context, key client.ObjectKey, no
 			}
 			return fmt.Errorf("attachment %s on %s is reserved by %s/%s", nad.Name, node, reservation.Owner.Namespace, reservation.Owner.Name)
 		}
+		if nad.DeletionTimestamp != nil || nad.Annotations[drainingAnnotation] != "" {
+			return fmt.Errorf("attachment %s is draining", nad.Name)
+		}
 		pods := &corev1.PodList{}
 		if err := a.reader().List(ctx, pods); err != nil {
 			return err
@@ -374,4 +379,27 @@ func (a allocationStore) adoptPort(ctx context.Context, key client.ObjectKey, no
 		nad.Labels[networkannotation.NET_ATTACH_LABEL_PREFIX+node] = "true"
 		return a.Patch(ctx, nad, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 	})
+}
+
+// Keep the per-node used label set. Only an exact NEDLink claim from a
+// read-only lookup can become a legacy marker. The optimistic patch also
+// protects against another owner claiming the NAD during the RPC.
+func (a allocationStore) blockLegacyPeer(ctx context.Context, nad *nettypes.NetworkAttachmentDefinition, node string, owner portOwner, peer string) error {
+	var claim portReservation
+	key := portKey(node)
+	if owner.Kind != "NEDLink" || owner.Scope == "" || json.Unmarshal([]byte(nad.Annotations[key]), &claim) != nil || claim.Owner != owner || claim.Node != node {
+		return fmt.Errorf("refusing to change unrelated reservation on %s/%s", node, nad.Name)
+	}
+	base := nad.DeepCopy()
+	claim.Owner = portOwner{Kind: legacyNEDOwner, Name: peer, Namespace: nad.Namespace, ID: string(nad.UID)}
+	raw, err := json.Marshal(claim)
+	if err != nil {
+		return err
+	}
+	nad.Annotations[key] = string(raw)
+	if nad.Labels == nil {
+		nad.Labels = map[string]string{}
+	}
+	nad.Labels[networkannotation.NET_ATTACH_LABEL_PREFIX+node] = "true"
+	return a.Patch(ctx, nad, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	l2smv1 "github.com/Networks-it-uc3m/L2S-M/api/v1"
@@ -43,6 +44,7 @@ type NetworkEdgeDeviceReconciler struct {
 	client.Client
 	Scheme                  *runtime.Scheme
 	MonitoringClientFactory monitoringnetwork.ClientFactory
+	APIReader               client.Reader
 }
 
 var (
@@ -80,12 +82,13 @@ func (r *NetworkEdgeDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	err := applyNetworkEdgeDeviceDefaults(ctx, r.Client, netEdgeDevice)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to apply network edge device defaults: %w", err)
-	}
-	if err := r.Update(ctx, netEdgeDevice); err != nil {
-		return ctrl.Result{}, err
+	if netEdgeDevice.DeletionTimestamp == nil && (netEdgeDevice.Spec.SwitchTemplate == nil || netEdgeDevice.Spec.NodeConfig == nil) {
+		if err := applyNetworkEdgeDeviceDefaults(ctx, r.Client, netEdgeDevice); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.Update(ctx, netEdgeDevice); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	// examine DeletionTimestamp to determine if object is under deletion
 	if netEdgeDevice.ObjectMeta.DeletionTimestamp.IsZero() {
@@ -105,6 +108,24 @@ func (r *NetworkEdgeDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	} else {
 		// The object is being deleted
 		if controllerutil.ContainsFinalizer(netEdgeDevice, l2smFinalizer) {
+			// Keep Talpa serving until dependent networks finish detaching.
+			reader := r.APIReader
+			if reader == nil {
+				reader = r.Client
+			}
+			var networks l2smv1.L2NetworkList
+			if err := reader.List(ctx, &networks); err != nil {
+				return ctrl.Result{}, err
+			}
+			for _, network := range networks.Items {
+				a := network.Status.InterClusterAttachment
+				if a != nil && a.NEDUID == string(netEdgeDevice.UID) {
+					return ctrl.Result{RequeueAfter: time.Second}, nil
+				}
+				if a == nil && !network.Status.AttachmentManaged && slices.Contains(network.Finalizers, l2smFinalizer) && network.Spec.Provider != nil && netEdgeDevice.Spec.Provider != nil && network.Spec.Provider.Name == netEdgeDevice.Spec.Provider.Name {
+					return ctrl.Result{}, fmt.Errorf("legacy network %s requires attachment inventory before deleting NED", network.Name)
+				}
+			}
 			if netEdgeDevice.Spec.Monitor != nil {
 				if err := r.deleteMonitoringNetwork(netEdgeDevice); err != nil {
 					return ctrl.Result{}, err
@@ -158,6 +179,7 @@ func (r *NetworkEdgeDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *NetworkEdgeDeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.APIReader = mgr.GetAPIReader()
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &appsv1.ReplicaSet{}, replicaSetOwnerKey, func(rawObj client.Object) []string {
 		// grab the replica set object, extract the owner...
 		rs := rawObj.(*appsv1.ReplicaSet)

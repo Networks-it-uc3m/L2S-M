@@ -16,25 +16,21 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
 
-	dp "github.com/Networks-it-uc3m/l2sm-switch/pkg/datapath"
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	l2smv1 "github.com/Networks-it-uc3m/L2S-M/api/v1"
-	"github.com/Networks-it-uc3m/L2S-M/internal/dnsinterface"
 	"github.com/Networks-it-uc3m/L2S-M/internal/env"
 	"github.com/Networks-it-uc3m/L2S-M/internal/sdnclient"
-	"github.com/Networks-it-uc3m/L2S-M/internal/talpainterface"
 	"github.com/Networks-it-uc3m/L2S-M/internal/utils"
-	nettypes "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 )
 
 // L2NetworkReconciler reconciles a L2Network object
@@ -47,6 +43,8 @@ type L2NetworkReconciler struct {
 	// Manages interactions with the onos SDN Controller.
 	InternalClient    sdnclient.Client
 	SwitchesNamespace string
+	attachmentRPC     attachmentRPC
+	providerClient    func(string) (sdnclient.Client, error)
 }
 
 //+kubebuilder:rbac:groups=l2sm.l2sm.k8s.local,resources=l2networks,verbs=get;list;watch;create;update;patch;delete
@@ -86,6 +84,11 @@ func (r *L2NetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			if !done {
 				return ctrl.Result{RequeueAfter: time.Second}, nil
 			}
+			if network.Spec.Provider != nil || network.Status.InterClusterAttachment != nil {
+				if err := r.retire(ctx, network); err != nil {
+					return r.attachmentFailure(ctx, network, err)
+				}
+			}
 			// The object is being deleted
 			exists, checkErr := r.InternalClient.CheckNetworkExists(network.Spec.Type, network.Name)
 			if checkErr != nil {
@@ -115,19 +118,14 @@ func (r *L2NetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, nil
 	}
 
-	// Add finalizer for this CR
+	// A finalizer protects cleanup. It does not certify that setup succeeded.
+	if network.Spec.Provider != nil || network.Status.InterClusterAttachment != nil {
+		return r.reconcileInter(ctx, network)
+	}
 	if !slices.Contains(network.GetFinalizers(), l2smFinalizer) {
-		exists, err := r.InternalClient.CheckNetworkExists(network.Spec.Type, network.Name)
-		if err != nil {
+		if err := r.ensureNetwork(network, r.InternalClient); err != nil {
 			return ctrl.Result{}, err
 		}
-		if !exists {
-			if err := r.InternalClient.CreateNetwork(network.Spec.Type, sdnclient.VnetPayload{NetworkId: network.Name}); err != nil {
-				_ = r.updateControllerStatus(ctx, network, l2smv1.OfflineStatus)
-				return ctrl.Result{}, err
-			}
-		}
-		logger.Info("Network created in SDN controller", "NetworkID", network.Name)
 		if err := r.updateControllerStatus(ctx, network, l2smv1.OfflineStatus); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -135,59 +133,7 @@ func (r *L2NetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if err := r.Update(ctx, network); err != nil {
 			return ctrl.Result{}, err
 		}
-		// If network is inter domain
-		if network.Spec.Provider != nil {
-			provStatus, err := interDomainReconcile(network, logger)
-			if err != nil {
-				logger.Error(err, "failed to connect to provider")
-			}
-
-			// Preserve allocations written concurrently by admission.
-			if statusUpdateErr := (allocationStore{Client: r.Client, Reader: r.APIReader}).updateNetwork(ctx, client.ObjectKeyFromObject(network), func(current *l2smv1.L2Network) error { current.Status.ProviderConnectivity = &provStatus; return nil }); statusUpdateErr != nil {
-				logger.Error(statusUpdateErr, "unable to update L2Network provider status")
-				return ctrl.Result{}, statusUpdateErr
-			}
-
-			logger.Info("Attaching NED to internal Overlay for new network")
-
-			// First we get information from the NED, required to perform the next operations.
-			// The info we need is the node name it is residing in.
-			ned, err := talpainterface.GetNetworkEdgeDevice(ctx, r.Client, network.Spec.Provider.Name)
-
-			if err != nil {
-				logger.Error(err, "error getting NED")
-				return ctrl.Result{}, nil
-
-			}
-			// Then, we create the connection between the NED and the l2sm-switch, in the internal SDN Controller
-			nedNetworkAttachDef, err := r.ConnectInternalSwitchToNED(ctx, network.Namespace, network.Name, ned.Spec.NodeConfig.NodeName, ned.Spec.Provider.Name)
-			if err != nil {
-				logger.Error(err, "error connecting NED")
-				return ctrl.Result{}, nil
-			}
-			// We attach the ned to this new network, connecting with the IDCO SDN Controller. We need
-			// The Network name so we can know which network to attach the port to.
-			// The multus network attachment definition that will be used as a bridge between the internal switch and the NED.
-			bridgeName, err := utils.GetPortNumberFromNetAttachDef(nedNetworkAttachDef.Name)
-			if err != nil {
-				// If there is an error, it must be that the name is not compliant, so we can't be certain of which
-				// port we are trying to attach.
-				return ctrl.Result{}, fmt.Errorf("could not get port number from the multus network annotation: %v. Can't attach pod to network", err)
-			}
-			err = r.CreateNewNEDConnection(network, fmt.Sprintf("br%s", bridgeName), ned)
-			if err != nil {
-				logger.Error(err, "error attaching NED to the l2network")
-
-				return ctrl.Result{}, nil
-			}
-			logger.Info("Connected overlay to inter-domain network")
-
-			dnsinterface.AddServerToLocalCoreDNS(r.Client, network.Name, network.Spec.Provider.Domain[0], network.Spec.Provider.DNSPort)
-
-		}
-
 	}
-
 	if err := r.ensureIDS(ctx, network); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -213,43 +159,8 @@ func (r *L2NetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&l2smv1.L2Network{}). // Watch for changes to primary resource L2Network
+		Watches(&l2smv1.NetworkEdgeDevice{}, handler.EnqueueRequestsFromMapFunc(r.networksForNED)).
 		Complete(r)
-}
-
-func interDomainReconcile(network *l2smv1.L2Network, log logr.Logger) (l2smv1.ConnectivityStatus, error) {
-
-	if network.Spec.Provider == nil {
-		return l2smv1.UnknownStatus, errors.New("ext-vnet doesn't have a provider specified")
-	}
-
-	providerAddress := fmt.Sprintf("%s:%s", network.Spec.Provider.Domain, utils.DefaultIfEmpty(network.Spec.Provider.SDNPort, "30808"))
-	clientConfig := sdnclient.ClientConfig{BaseURL: fmt.Sprintf("http://%s/onos", providerAddress), Username: "karaf", Password: "karaf"}
-
-	externalClient, err := sdnclient.NewClient(sdnclient.InternalType, clientConfig)
-
-	if err != nil {
-		return l2smv1.OfflineStatus, fmt.Errorf("could not initialize session with external provider: %v", err)
-	}
-
-	exists, err := externalClient.CheckNetworkExists(network.Spec.Type, network.Name)
-	if err != nil {
-		log.Error(err, "failed to check network existence")
-
-		return l2smv1.UnknownStatus, err
-	}
-
-	if !exists {
-		err := externalClient.CreateNetwork(network.Spec.Type, sdnclient.VnetPayload{NetworkId: network.Name})
-		if err != nil {
-			log.Error(err, "failed to create network")
-			return l2smv1.OfflineStatus, err
-		}
-		log.Info("Network created in Provider controller", "NetworkID", network.Name)
-	} else {
-		log.Info("Network already exists in Provider controller, no action needed", "NetworkID", network.Name)
-	}
-	return l2smv1.OnlineStatus, nil
-
 }
 
 func (r *L2NetworkReconciler) updateControllerStatus(ctx context.Context, network *l2smv1.L2Network, status l2smv1.ConnectivityStatus) error {
@@ -264,66 +175,4 @@ func (r *L2NetworkReconciler) updateControllerStatus(ctx context.Context, networ
 	}
 	return store.reader().Get(ctx, client.ObjectKeyFromObject(network), network)
 
-}
-
-func (r *L2NetworkReconciler) ConnectInternalSwitchToNED(ctx context.Context, networkNamespace, networkName, nedNodeName, providerName string) (nettypes.NetworkAttachmentDefinition, error) {
-
-	ownerNetwork := &l2smv1.L2Network{}
-	store := allocationStore{Client: r.Client, Reader: r.APIReader}
-	if err := store.reader().Get(ctx, client.ObjectKey{Namespace: networkNamespace, Name: networkName}, ownerNetwork); err != nil {
-		return nettypes.NetworkAttachmentDefinition{}, err
-	}
-	owner := networkPortOwner(ownerNetwork)
-	owner.Scope = "ned"
-	owner.Kind = "NEDLink" // Physical NED links retain their reservation until explicitly dismantled.
-	netAttachDef, err := store.reservePort(ctx, r.SwitchesNamespace, nedNodeName, owner)
-	if err != nil {
-		return nettypes.NetworkAttachmentDefinition{}, err
-	}
-
-	portNumber, _ := utils.GetPortNumberFromNetAttachDef(netAttachDef.Name)
-
-	internalSwitchOFID := fmt.Sprintf("of:%s", dp.GenerateID(dp.GetSwitchName(dp.DatapathParams{NodeName: nedNodeName, ProviderName: l2smv1.OVERLAY_PROVIDER})))
-
-	internalSwitchOFPort := fmt.Sprintf("%s/%s", internalSwitchOFID, portNumber)
-
-	err = r.InternalClient.AttachPodToNetwork("vnets", sdnclient.VnetPayload{NetworkId: networkName, Port: []string{internalSwitchOFPort}})
-
-	if err != nil {
-		return nettypes.NetworkAttachmentDefinition{}, fmt.Errorf("could not make a connection between the internal switch and the NED. Internal SDN controller error: %s", err)
-
-	}
-
-	return *netAttachDef, nil
-}
-
-// CreateNEDConnection is a method that given the name of the network and the
-func (r *L2NetworkReconciler) CreateNewNEDConnection(network *l2smv1.L2Network, nedNetworkAttachDef string, ned l2smv1.NetworkEdgeDevice) error {
-
-	providerAddress := fmt.Sprintf("%s:%s", network.Spec.Provider.Domain, utils.DefaultIfEmpty(network.Spec.Provider.SDNPort, "30808"))
-	clientConfig := sdnclient.ClientConfig{BaseURL: fmt.Sprintf("http://%s/onos", providerAddress), Username: "karaf", Password: "karaf"}
-
-	externalClient, err := sdnclient.NewClient(sdnclient.InternalType, clientConfig)
-
-	if err != nil {
-		return fmt.Errorf("no connection could be made with external sdn controller: %s", err)
-
-	}
-	// AddPort returns the port number to attach so we can talk directly with the IDCO
-	// It needs to know which exiting interface to add to the network
-	nedPortNumber, err := talpainterface.AttachInterface(fmt.Sprintf("%s:50051", ned.Spec.NodeConfig.IPAddress), nedNetworkAttachDef)
-
-	if err != nil {
-		return fmt.Errorf("no connection could be made with ned: %v", err)
-	}
-
-	nedOFID := fmt.Sprintf("of:%s", dp.GenerateID(dp.GetSwitchName(dp.DatapathParams{NodeName: ned.Spec.NodeConfig.NodeName, ProviderName: network.Spec.Provider.Name})))
-	nedOFPort := fmt.Sprintf("%s/%s", nedOFID, nedPortNumber)
-
-	err = externalClient.AttachPodToNetwork(network.Spec.Type, sdnclient.VnetPayload{NetworkId: network.Name, Port: []string{nedOFPort}})
-	if err != nil {
-		return errors.Join(err, errors.New("could not update network attachment definition"))
-
-	}
-	return nil
 }

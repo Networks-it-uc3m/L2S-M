@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	talpaImageName    = "alexdecb/talpa"
-	talpaImageVersion = "1.3.8"
+	talpaImage = "lewisfelix24/talpa-cybernemo:dev"
 
 	SwitchTemplateModeNED = "ned"
 	SwitchTemplateModeSPS = "sps"
@@ -63,8 +62,8 @@ func DefaultSwitchTemplate(mode string) (*l2smv1.SwitchTemplateSpec, error) {
 func defaultSwitchContainer() corev1.Container {
 	return corev1.Container{
 		Name:            "l2sm-switch",
-		Image:           fmt.Sprintf("%s:%s", talpaImageName, talpaImageVersion),
-		ImagePullPolicy: corev1.PullAlways,
+		Image:           talpaImage,
+		ImagePullPolicy: corev1.PullIfNotPresent,
 		Resources:       corev1.ResourceRequirements{},
 		SecurityContext: &corev1.SecurityContext{
 			Capabilities: &corev1.Capabilities{

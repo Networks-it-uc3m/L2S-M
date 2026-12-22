@@ -77,3 +77,16 @@ func TestDefaultSwitchTemplateInvalidMode(t *testing.T) {
 		t.Fatalf("expected error for invalid mode")
 	}
 }
+
+func TestSharedTalpaImage(t *testing.T) {
+	for _, mode := range []string{SwitchTemplateModeSPS, SwitchTemplateModeNED} {
+		template, err := DefaultSwitchTemplate(mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := template.Spec.Containers[0]
+		if c.Image != "lewisfelix24/talpa-cybernemo:dev" || c.ImagePullPolicy != "IfNotPresent" {
+			t.Errorf("%s image %s, policy %s", mode, c.Image, c.ImagePullPolicy)
+		}
+	}
+}

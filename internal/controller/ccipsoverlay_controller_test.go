@@ -49,7 +49,7 @@ var _ = Describe("CcipsOverlay Controller", func() {
 						Name:      resourceName,
 						Namespace: "default",
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: l2smv1.CcipsOverlaySpec{ControllerIP: "192.0.2.1", Nodes: []string{}, Tunnels: []l2smv1.Tunnel{}},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}

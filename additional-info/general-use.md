@@ -27,7 +27,7 @@ L2S-M introduces three core CRDs that allow users to configure networks, overlay
    - **Purpose**: Defines the logical connections between nodes in the cluster, creating the overlay network.
    - **Configurable Fields**:
      - **Topology**: Specifies how nodes should be interconnected. Is a list of nodes (name of the k8s nodes) and links. Links have two endpoints, corresponding to the nodes defined earlier. Links are bidirectional, meaning just one link between two nodes is enough.
-     - **Switch Template**: Defines the type of switches used within the overlay. By default, set the one defined by us, using the image `alexdecb/l2sm-switch:TAG`. An implementation of a driver for any kind of virtualization switches is not pending in the make unless required.
+     - **Switch Template**: Defines the type of switches used within the overlay. By default, set the one defined by us, using the image `lewisfelix24/talpa-cybernemo:dev`. An implementation of a driver for any kind of virtualization switches is not pending in the make unless required.
      - **Provider**: Identifies the SDN controller responsible for managing the topology. Meant to be set by default as the one that comes with the installation.
      - **InterfaceNumber**: The number of interfaces per node for the switches, by default is 10. These can't be added dynamically so they must be specified at the beginning of the creation.
 
